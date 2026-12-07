@@ -6,6 +6,25 @@ import { SITE } from '../config';
 // section. Generic filenames keep program identifiers out of URLs.
 const papers = [
   {
+    id: 'an-offgas-deposition',
+    featured: true,
+    embedded: true,
+    title: 'Ammonium Nitrate Kinetics in the HLW Offgas System',
+    subtitle:
+      'Parametric analysis of formation and deposition location — a 58-case study of precursor load, stage temperature, and separation settings on the pressure-corrected equilibrium basis',
+    pdf: '/an-offgas-white-paper.pdf',
+    pages: 19,
+    date: 'December 6, 2026 · Rev. 4.0',
+    abstract:
+      "Ammonium nitrate forms wherever melter-plume ammonia meets gas-phase nitric acid, and fifty years of operating record show where it lands: scrub liquor first, warm duct walls second, the demister third, and the HEPA media a small-mass but consequence-critical sink. This revision pairs the model's deposition-location ranking with that record and resolves three audit findings on the physics basis: the per-stage genesis limiter is relabelled as a constant stage efficiency times the unbounded equilibrium demand, the dissociation Kp line is pressure-corrected (removing a ~27 percent saturation-ratio over-prediction at 90 kPa), and the genesis-efficiency uncertainty range now brackets the anchored reference case.",
+    highlights: [
+      'Formation is an NO2 number: roughly NO2^1.5 (2.7-2.8x per doubling), flat in NH3 above 50 ppmv and starved below it',
+      'Heating the wet train from 90 to 140 F cuts every wet sink 44 percent; duct-cooling target moves duct re-formation over a 2.1-fold span (1.07 kg at 70 F to 0.52 kg at 130 F per campaign)',
+      'Most AN lands in the scrub liquor (58%) and on warm duct walls (35%); the HEPA media takes 0.3 percent of the mass but carries the record: 570 g on a single 702-A filter, one filter every nine days at peak',
+      'Dry-end cliff: 180-190 F zeroes HEPA media loading; the 1968 PUREX design basis (380 F after scrubbing) built precisely this defense',
+    ],
+  },
+  {
     id: 'ewg30-software-formulation',
     featured: true,
     embedded: true,
@@ -160,10 +179,10 @@ const extraShots = [
       <p class="eyebrow">Deliverables</p>
       <h1>White papers & dashboard</h1>
       <p class="lede">
-        The full write-ups of the mission-modeling toolchain — including the EWG 3.0
-        formulation engine itself, glass-former selection, campaign retrieval optimization,
-        and the SRS vs Hanford inventory comparison — published open access, embedded
-        below. Explore the dashboard's capabilities after. Now with the open Hanford glass
+        The full write-ups of the mission-modeling toolchain — the melter off-gas system
+        (ammonium nitrate formation and deposition), the EWG 3.0 formulation engine,
+        glass-former selection, campaign retrieval optimization, and the SRS vs Hanford
+        inventory comparison — published open access, embedded below. Explore the dashboard's capabilities after. Now with the open Hanford glass
         research bibliography: 17.9k published records, searchable.
       </p>
     </div>
