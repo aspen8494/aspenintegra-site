@@ -7,7 +7,7 @@
  *   GLASS — sliders drive glass oxides directly through head C (the
  *           website copy) AND the published formulation engine.
  *
- * Both modes overlay the NN prediction with the published
+ * Both modes overlay the NN prediction with the published PNNL-38953
  * formulation (VFT η/κ, PCT NL, ...) so visitors watch the surrogate track
  * the physics. All charts are inline SVG (no libraries, no build step).
  */
@@ -17,17 +17,17 @@ const COMMON_OXIDES = ['SiO2', 'Na2O', 'B2O3', 'Al2O3', 'Li2O', 'Fe2O3', 'CaO', 
 const GFC_DISPLAY = ['Silica', 'BoricAcid', 'Na2CO3', 'Li2CO3', 'Kyanite', 'Wollastonite', 'Zircon', 'Zincite', 'Cr2O3', 'V2O5'];
 
 const PROP_ROWS = [
-  { col: 'eta1150_Pa_s',   label: 'Viscosity η @1150°C', unit: 'Pa·s',   limit: '4 – 6',     fmt: 3 },
+  { col: 'eta1150_Pa_s',   label: 'Viscosity η @1150°C', unit: 'Pa·s',   limit: '2 – 8',     fmt: 3 },
   { col: 'eta1100_Pa_s',   label: 'Viscosity η @1100°C', unit: 'Pa·s',   limit: '≤ 15',      fmt: 3 },
-  { col: 'ec1100_S_per_cm',label: 'Conductivity κ @1100°C', unit: 'S/cm', limit: '≥ 0.1',     fmt: 3 },
-  { col: 'ec1200_S_per_cm',label: 'Conductivity κ @1200°C', unit: 'S/cm', limit: '≤ 0.7',     fmt: 3 },
-  { col: 'pct_NL_g_per_m2',label: 'PCT release (NL)',    unit: 'g/m²',   limit: '≤ 6.44',    fmt: 3 },
-  { col: 'k1208_in',       label: 'K-3 corrosion',       unit: 'in',     limit: '≤ 0.04',    fmt: 4 },
+  { col: 'ec1100_S_per_m', label: 'Conductivity κ @1100°C', unit: 'S/m', limit: '≥ 10',      fmt: 3 },
+  { col: 'ec1200_S_per_m', label: 'Conductivity κ @1200°C', unit: 'S/m', limit: '≤ 70',      fmt: 3 },
+  { col: 'pct_NCAve_g_per_L', label: 'PCT release (NCAve)', unit: 'g/L',   limit: '≤ 12.88',   fmt: 3 },
+  { col: 'k1208_in',       label: 'K-3 corrosion',       unit: 'in',     limit: '≤ 0.025',   fmt: 4 },
   { col: 'wSO3_MT_wt_pct', label: 'Sulfate (MT basis)',  unit: 'wt%',    limit: '—',         fmt: 3 },
-  { col: 'p_phosphate',    label: 'Phosphate sep. risk', unit: 'P(fail)',limit: '≤ 0.24',    fmt: 3 },
+  { col: 'np_p',           label: 'Nepheline distance',  unit: 'P',      limit: '≥ 0.031',   fmt: 4 },
   { col: 'N_NaLi',         label: 'Immiscibility N(NaLi)',unit: '',      limit: '≥ 0.20',    fmt: 3 },
-  { col: 'NALK',           label: 'N(ALK)',              unit: '',       limit: '.138–.274', fmt: 3 },
-  { col: 'NSiAl',          label: 'N(SiAl)',             unit: '',       limit: '.457–.724', fmt: 3 },
+  { col: 'NALK',           label: 'N(ALK)',              unit: '',       limit: '.123–.282', fmt: 3 },
+  { col: 'NSiAl',          label: 'N(SiAl)',             unit: '',       limit: '.45–.721',  fmt: 3 },
 ];
 
 let MODEL = null, PROPS = null, MANIFEST = null;
@@ -108,9 +108,9 @@ function recompute() {
 // ---------------- metric cards ----------------
 function renderMetrics(r, pub) {
   const host = $('metricRow');
-  const allPass = pub.eta1150 >= 4 && pub.eta1150 <= 6 && pub.eta1100 <= 15 &&
-    pub.ec1100 >= 0.1 && pub.ec1200 <= 0.7 && pub.NL <= 6.4368 &&
-    pub.k1208 <= 0.04 && pub.p_phos <= 0.24 && pub.NNaLi >= 0.2;
+  const allPass = pub.eta1150 >= 2 && pub.eta1150 <= 8 && pub.eta1100 <= 15 &&
+    pub.ec1100 >= 10 && pub.ec1200 <= 70 && pub.nca_g_l <= 12.88 &&
+    pub.k1208 <= 0.025 && pub.np_p >= 0.031 && pub.NNaLi >= 0.2;
   const cards = [];
   if (MODE === 'feed') {
     cards.push({ label: 'Waste loading', value: (r.wl * 100).toFixed(1) + '%', sub: 'of glass from the waste', cls: '' });
@@ -123,19 +123,19 @@ function renderMetrics(r, pub) {
   cards.push({
     label: 'η @1150°C (published)', value: pub.eta1150.toFixed(2),
     sub: `NN: ${r.props.eta1150_Pa_s.toFixed(2)} Pa·s`,
-    cls: (pub.eta1150 >= 4 && pub.eta1150 <= 6) ? 'pass' : 'fail',
+    cls: (pub.eta1150 >= 2 && pub.eta1150 <= 8) ? 'pass' : 'fail',
   });
   cards.push({
-    label: 'κ @1100°C (published)', value: pub.ec1100.toFixed(3),
-    sub: `NN: ${r.props.ec1100_S_per_cm.toFixed(3)} S/cm`,
-    cls: pub.ec1100 >= 0.1 ? 'pass' : 'fail',
+    label: 'κ @1100°C (published)', value: pub.ec1100.toFixed(1),
+    sub: `NN: ${r.props.ec1100_S_per_m.toFixed(1)} S/m`,
+    cls: pub.ec1100 >= 10 ? 'pass' : 'fail',
   });
   cards.push({
-    label: 'PCT release', value: pub.NL.toFixed(2),
-    sub: `NN: ${r.props.pct_NL_g_per_m2.toFixed(2)} g/m²`,
-    cls: pub.NL <= 6.4368 ? 'pass' : 'fail',
+    label: 'PCT release', value: pub.nca_g_l.toFixed(2),
+    sub: `NN: ${r.props.pct_NCAve_g_per_L.toFixed(2)} g/L`,
+    cls: pub.nca_g_l <= 12.88 ? 'pass' : 'fail',
   });
-  cards.push({ label: 'Acceptance', value: allPass ? 'PASS' : 'FAIL', sub: 'published acceptance limits', cls: allPass ? 'pass' : 'fail' });
+  cards.push({ label: 'Acceptance', value: allPass ? 'PASS' : 'FAIL', sub: 'published EWG 3.0 limits', cls: allPass ? 'pass' : 'fail' });
   host.innerHTML = cards.map((c) => `
     <div class="metric ${c.cls}">
       <div class="m-label">${c.label}</div>
@@ -216,16 +216,16 @@ function renderPropTable(r, pub) {
   const tb = $('propTable').querySelector('tbody');
   const pubMap = {
     eta1150_Pa_s: pub.eta1150, eta1100_Pa_s: pub.eta1100,
-    ec1100_S_per_cm: pub.ec1100, ec1200_S_per_cm: pub.ec1200,
-    pct_NL_g_per_m2: pub.NL, k1208_in: pub.k1208,
-    wSO3_MT_wt_pct: pub.wso3_mt, p_phosphate: pub.p_phos,
+    ec1100_S_per_m: pub.ec1100, ec1200_S_per_m: pub.ec1200,
+    pct_NCAve_g_per_L: pub.nca_g_l, k1208_in: pub.k1208,
+    wSO3_MT_wt_pct: pub.wso3_mt, np_p: pub.np_p,
     N_NaLi: pub.NNaLi, NALK: pub.NALK, NSiAl: pub.NSiAl,
   };
   const checks = {
-    eta1150_Pa_s: (v) => v >= 4 && v <= 6, eta1100_Pa_s: (v) => v <= 15,
-    ec1100_S_per_cm: (v) => v >= 0.1, ec1200_S_per_cm: (v) => v <= 0.7,
-    pct_NL_g_per_m2: (v) => v <= 6.4368, k1208_in: (v) => v <= 0.04,
-    p_phosphate: (v) => v <= 0.24, N_NaLi: (v) => v >= 0.2,
+    eta1150_Pa_s: (v) => v >= 2 && v <= 8, eta1100_Pa_s: (v) => v <= 15,
+    ec1100_S_per_m: (v) => v >= 10, ec1200_S_per_m: (v) => v <= 70,
+    pct_NCAve_g_per_L: (v) => v <= 12.88, k1208_in: (v) => v <= 0.025,
+    np_p: (v) => v >= 0.031, N_NaLi: (v) => v >= 0.2,
   };
   let html = '';
   for (const row of PROP_ROWS) {

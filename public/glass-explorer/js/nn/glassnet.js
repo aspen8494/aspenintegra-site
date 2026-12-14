@@ -1,7 +1,7 @@
 /**
  * glassnet.js — GlassNet 3-head MLP inference in the browser (no libraries).
  *
- * Architecture (GlassNet production training repo, trained 2026-10-15):
+ * Architecture (PytorchNN_GlassApp/src/models.py, trained 2026-10-15):
  *   trunk:       59 -> 256 -> 256   (Linear, SiLU, Dropout ×2; eval = identity)
  *   head A (WL): 256 -> 64 -> 1
  *   head B (rec): (256+1) -> 128 -> 128 -> 10

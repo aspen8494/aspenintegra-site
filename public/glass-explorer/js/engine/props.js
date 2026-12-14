@@ -2,25 +2,31 @@
  * props.js — published glass property models (JS port).
  *
  * Ported 1:1 from the audited Python implementation
- * (the production property-model source), which reproduces the
- * paper's Tables 3-5/3-6 to published precision. Every model evaluates on
- * its OWN renormalized basis — never one shared full-composition vector:
+ * (the production property-model source), which is
+ * data-driven: every surface + covariance block ships in the manifest
+ * (exported verbatim from the engine's ewg/data/ewg30 tables and
+ * cov_<model>.json files). Every model evaluates on its OWN basis:
  *
- *   PCT ln[NL]  : 11 modeled terms + Others = 1 − Σ(11)  (full lump)
- *   VFT η / EC  : 15 B-components + Others = 1 − Σ(15); T in Kelvin,
- *                 log10(p) = A + B/(T − T0), B = Σ Bᵢ·gᵢ
- *   Sulfate     : PQMM terms (no TiO2), SO3-free renorm, MT = 3TS − 0.33 wt%
- *   K-3 ln[k]   : 16 terms + Others, (SO3+Cl)-free renorm
- *   Phosphate   : logistic on 6 terms + full-lump Others (Table 2-12, no
- *                 intercept)
- *   N_NaLi      : (gNa2O + 2.07·gLi2O)/(gNa2O + 2.07·gLi2O + gB2O3 + gSiO2)
+ *   VFT η / EC   : mass fraction (lanthanides folded), B components,
+ *                  log10(p) = A + B/(T−T0), B = Σ Bᵢ·gᵢ  [Pa·s / S·m⁻¹]
+ *   PCT ln[NCAve]: FULL mole conversion, linear terms + Others lump +
+ *                  quadratic Al/Al·B + quartic Al terms, ln(NCAve g/L)
+ *   ln[kneck]    : mole basis, q_i = x_i/(1−xCl) renorm, kS1200 intercept
+ *                  + cross terms  [bubbled reference, Stat 1200 term = 0]
+ *   wSO3 3TS     : mass basis, SO3-free renorm (gso3_renorm = BR SO3),
+ *                  MT = 3TS − 0.33 wt%
+ *   TCLP ln rB   : full mole, linear + Others + 2 cross terms
+ *   NP distance  : pseudo-ternary mole geometric form
+ *                  P = √3·C/(2S) − a − b(2B+C)/(2S) − c(2B+C)²/(4S²)
+ *                  (RESOLUTIONS.md-corrected sign form)
+ *   TL-P/TL-Zr/C950 : PQM mass-basis surfaces with the 0.01 / 0.027 gates
  *
- * Upred one-sided prediction-uncertainty margins use the Appendix-C
- * coefficient covariance matrices (exported in the manifest):
- *   η/ε : x = [1, g_i/(T−T0)…, B/(T−T0)²], var = x'Σx, U = z·sd·ln10·p
- *   PCT : var = x'Σ(C-1)x + RMSEpress², U = exp(lnNL + z·sd) − NL
- *   K-3 : z·sqrt(x'Σ(C-5)x) in ln units
- *   SO3 : z·sqrt(x'Σ(C-4)x) on the SO3-free basis (wt% scale)
+ * Upred prediction-uncertainty margins use the engine's covariance blocks
+ * and the Table 3.7-calibrated quantile conventions:
+ *   η/ε : f = [1, gᵢ/(T−T0)…, B/(T−T0)²], U = t_cl·sd  (two-sided t for
+ *         viscosity/EC; one-sided for the processing models)
+ *   PCT/TCLP : SUCI √(p·F_{1−2α,(p,n−p)}) · sd  (ln units)
+ *   kneck/so3/pqm : t_cl · sd on their own term bases (so3 on the BR glass)
  *
  * Inputs: g = {oxide: mass fraction} — sums to 1, 'Others' key ignored.
  * Browser: window.GlassProps; Node: module.exports.
@@ -34,189 +40,474 @@
 
   function create(PM, covRaw) {
     // PM = manifest.prop_models, covRaw = manifest.covariance
-    const pctLin = PM.pct.lin, pctQuad = PM.pct.quad, pctModeled = PM.pct.modeled;
-    const visc = PM.vft_visc, ec = PM.vft_ec;
-    const so3Lin = PM.so3.lin, so3Cross = PM.so3.cross, so3Offset = PM.so3.mt_offset;
-    const k3Lin = PM.k3.lin, k3Sq = PM.k3.sq, k3Cross = PM.k3.cross;
-    const pLin = PM.phos.lin, pCross = PM.phos.cross;
-    const Z = PM.z_ci;          // 1.645 — one-sided 95% z
-    const rmsePress = PM.pct.rmse_press;
+    const MODELS = PM.models;                 // raw model surfaces (PNNL-38953)
+    const MW = PM.mw;                         // g/mol per oxide
+    const LANTHANIDES = PM.lanthanides;       // folded into LN2O3
+    const RETENTION = PM.retention;           // AR -> BR factors
+    const N_POINTS = PM.n_points;
+    const TWO_SIDED = PM.two_sided || ['viscosity', 'ec'];
+    const SO3_OFFSET = PM.so3_mt_offset;
+    const TL_P_GATE = PM.tl_p_gate, TL_ZR_GATE = PM.tl_zr_gate;
+    const CL = PM.confidence_default === undefined ? 0.90 : PM.confidence_default;
 
-    // ------- covariance matrices (term order from the JSON) -----------
+    // LN2O3 filler retention factor mirrors properties.py's RET30 injection
+    if (RETENTION.LN2O3 === undefined) RETENTION.LN2O3 = 0.99721;
+
+    // ---------------- covariance blocks ----------------
     const cov = {};
     for (const name of Object.keys(covRaw || {})) {
-      const terms = Object.keys(covRaw[name]);
+      const b = covRaw[name];
+      const terms = b.terms;
       const n = terms.length;
+      const src = b.matrix || b.M;
       const M = new Array(n);
       for (let i = 0; i < n; i++) {
-        const row = covRaw[name][terms[i]];
-        M[i] = row.slice(0, n);
-        for (let j = 0; j < n; j++) M[i][j] = parseFloat(M[i][j]);
+        M[i] = new Array(n);
+        for (let j = 0; j < n; j++) {
+          const vi = typeof src[i][j] === 'number' ? src[i][j] : parseFloat(src[i][j]);
+          const vj = typeof src[j][i] === 'number' ? src[j][i] : parseFloat(src[j][i]);
+          M[i][j] = 0.5 * (vi + vj);   // symmetrize like Python (0.5*(M+M.T))
+        }
       }
-      cov[name] = { terms, idx: new Map(terms.map((t, i) => [t, i])), M };
+      cov[name] = {
+        terms, idx: new Map(terms.map((t, i) => [t, i])), M,
+        n_dim: b.n === undefined ? n : b.n,
+      };
     }
 
-    // sd = sqrt(x'Σx) restricted to terms present in the matrix.
-    // x is a map term -> value; missing terms contribute 0.
-    function covSd(model, xMap) {
+    // sd = sqrt(f Σ f) restricted to terms present in the matrix (missing = 0)
+    function covSd(model, termPairs) {
       const c = cov[model];
       if (!c) return 0;
-      const { idx, M } = c;
-      const keys = [], vals = [], cols = [];
-      for (const [k, v] of Object.entries(xMap)) {
-        const i = idx.get(k);
-        if (i !== undefined) { keys.push(v); cols.push(i); }
+      const vals = [], cols = [];
+      for (const [k, v] of termPairs) {
+        const i = c.idx.get(k);
+        if (i !== undefined) { vals.push(v); cols.push(i); }
       }
       const n = cols.length;
       if (!n) return 0;
       let tot = 0;
       for (let a = 0; a < n; a++) {
         let rowSum = 0;
-        for (let b = 0; b < n; b++) rowSum += M[cols[a]][cols[b]] * keys[b];
-        tot += keys[a] * rowSum;
+        const r = c.M[cols[a]];
+        for (let b = 0; b < n; b++) rowSum += r[cols[b]] * vals[b];
+        tot += vals[a] * rowSum;
       }
       return tot > 0 ? Math.sqrt(tot) : 0;
     }
 
-    // 'Al2O3xAl2O3' style quad labels evaluated on a basis dict
-    function quadVal(basis, term) {
-      if (term.indexOf('x') === -1) return basis[term] || 0;
-      const parts = term.split('x');
-      if (parts.length === 2 && parts[0] in basis && parts[1] in basis) {
-        return basis[parts[0]] * basis[parts[1]];
+    // ------------- special functions (scipy-faithful, dependency-free) ----
+    // Regularized incomplete beta via continued fractions (NR); t & F
+    // quantiles by bisection — reproduce scipy.stats to <1e-9 relative.
+    const LG_C = [
+      0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+      771.32342877765313, -176.61502916214059, 12.507343278686905,
+      -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
+    ];
+    function lgamma(x) {
+      if (x < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * x)) - lgamma(1 - x);
+      x -= 1;
+      let a = LG_C[0];
+      const t = x + 7.5;
+      for (let i = 1; i < 9; i++) a += LG_C[i] / (x + i);
+      return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(a);
+    }
+    function betacf(a, b, x) {
+      const MAXIT = 300, EPS = 3e-14, FPMIN = 1e-300;
+      const qab = a + b, qap = a + 1, qam = a - 1;
+      let c = 1, d = 1 - qab * x / qap;
+      if (Math.abs(d) < FPMIN) d = FPMIN;
+      d = 1 / d;
+      let h = d;
+      for (let m = 1; m <= MAXIT; m++) {
+        const m2 = 2 * m;
+        let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+        d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+        c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+        d = 1 / d; h *= d * c;
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+        d = 1 + aa * d; if (Math.abs(d) < FPMIN) d = FPMIN;
+        c = 1 + aa / c; if (Math.abs(c) < FPMIN) c = FPMIN;
+        d = 1 / d;
+        const del = d * c;
+        h *= del;
+        if (Math.abs(del - 1) < EPS) break;
       }
-      return 0;
+      return h;
+    }
+    function betai(a, b, x) {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      const bt = Math.exp(
+        lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+      return x < (a + 1) / (a + b + 2) ? bt * betacf(a, b, x) / a
+        : 1 - bt * betacf(b, a, 1 - x) / b;
+    }
+    function t_cdf(x, dof) {
+      const p = 0.5 * betai(0.5 * dof, 0.5, dof / (dof + x * x));
+      return x > 0 ? 1 - p : p;
+    }
+    function t_ppf(pOneSided, dof) {
+      let lo = -40, hi = 40;
+      for (let i = 0; i < 200; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (t_cdf(mid, dof) < pOneSided) lo = mid; else hi = mid;
+      }
+      return 0.5 * (lo + hi);
+    }
+    function f_cdf(x, d1, d2) {
+      if (x <= 0) return 0;
+      return betai(0.5 * d1, 0.5 * d2, (d1 * x) / (d1 * x + d2));
+    }
+    function f_ppf(p, d1, d2) {
+      let lo = 0, hi = 1;
+      while (hi < 1e12 && f_cdf(hi, d1, d2) < p) {
+        if (f_cdf(hi * 2, d1, d2) < p) { hi *= 2; } else { hi *= 1.5; }
+      }
+      for (let i = 0; i < 200; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (f_cdf(mid, d1, d2) < p) lo = mid; else hi = mid;
+      }
+      return 0.5 * (lo + hi);
     }
 
-    // ---------------- per-model bases ----------------
-    function basisPct(g) {
-      const gm = {};
-      for (const k of pctModeled) gm[k] = g[k] || 0;
-      gm.Others = 1;
-      for (const k of pctModeled) gm.Others -= gm[k];
-      return gm;
+    // ---------------- Upred multipliers (memoized) ------------------------
+    const clMemo = new Map(), sucniMemo = new Map();
+    function dofOf(model) {
+      const c = cov[model];
+      const p = c ? c.n_dim : 0;
+      const d = (N_POINTS[model] === undefined ? p : N_POINTS[model]) - p;
+      return d <= 0 ? 1e6 : d;
+    }
+    function clFactor(model, confidence) {
+      const key = model + '@' + confidence;
+      let v = clMemo.get(key);
+      if (v === undefined) {
+        const a = 1 - confidence;
+        v = TWO_SIDED.indexOf(model) >= 0
+          ? t_ppf(1 - a / 2, dofOf(model))
+          : t_ppf(1 - a, dofOf(model));
+        clMemo.set(key, v);
+      }
+      return v;
+    }
+    function sucniFactor(model, confidence) {
+      const key = model + '@' + confidence;
+      let v = sucniMemo.get(key);
+      if (v === undefined) {
+        const c = cov[model];
+        const p = c ? c.n_dim : 0;
+        v = p <= 0 ? 0 : Math.sqrt(p * f_ppf(1 - 2 * (1 - confidence), p, dofOf(model)));
+        sucniMemo.set(key, v);
+      }
+      return v;
     }
 
-    function basisVft(g) {
-      const terms = Object.keys(visc.B).filter((k) => k !== 'Others');
-      const gv = {};
-      for (const k of terms) gv[k] = g[k] || 0;
-      gv.Others = 1;
-      for (const k of terms) gv.Others -= gv[k];
-      return gv;
+    // ---------------- composition bases (mirror properties.py) ------------
+    function foldLanthanides(g) {
+      const gg = {};
+      let ln = 0;
+      for (const [k, v] of Object.entries(g)) {
+        if (LANTHANIDES.indexOf(k) >= 0) ln += v;
+        else gg[k] = v;
+      }
+      if (ln > 0) gg.LN2O3 = (gg.LN2O3 || 0) + ln;
+      return gg;
     }
 
-    function basisSo3(g) {
-      // Sulfate basis: PQMM terms + residual Others, with SO3 REMOVED from
-      // the lump (Python: gs['Others'] = 1 − Σ(terms) − gSO3); the SO3-free
-      // renorm x = gs/(1−gSO3) then happens inside evaluate/upred.
-      const terms = Object.keys(so3Lin).filter((k) => k !== 'Others');
-      const gs = {};
-      for (const k of terms) gs[k] = g[k] || 0;
-      gs.Others = 1;
-      for (const k of terms) gs.Others -= gs[k];
-      gs.Others -= g.SO3 || 0;
-      return gs;
+    // AR glass -> BR (divide each key by its retention factor; species with
+    // zero retention drop out; lanthanides and 'Others' excluded)
+    function toBr(g) {
+      const out = {};
+      for (const [k, v] of Object.entries(g)) {
+        if (k === 'Others') continue;
+        if (v <= 1e-12) continue;
+        if (LANTHANIDES.indexOf(k) >= 0) continue;
+        const r = RETENTION[k] === undefined ? 0.99721 : RETENTION[k];
+        if (r <= 0) continue;
+        out[k] = v / r;
+      }
+      return out;
     }
 
-    function basisK3(g) {
-      // K-3 basis: 16 terms + residual Others, with SO3 AND Cl removed from
-      // the lump (Python: gk['Others'] = 1 − Σ(terms) − gSO3 − gCl);
-      // the (SO3+Cl)-free renorm happens inside evaluate/upred.
-      const terms = Object.keys(k3Lin).filter((k) => k !== 'Others');
-      const gk = {};
-      for (const k of terms) gk[k] = g[k] || 0;
-      gk.Others = 1;
-      for (const k of terms) gk.Others -= gk[k];
-      gk.Others -= g.SO3 || 0;
-      gk.Others -= g.Cl || 0;
-      return gk;
+    // full mole conversion of EVERY oxide, normalized over all
+    function basisMole(g, named) {
+      const gg = foldLanthanides(g);
+      let tot = 0;
+      const num = {};
+      for (const [k, v] of Object.entries(gg)) {
+        if (v > 0) {
+          num[k] = v / (MW[k] === undefined ? 60.084 : MW[k]);
+          tot += num[k];
+        }
+      }
+      const xn = {};
+      if (tot > 0) for (const [k, v] of Object.entries(num)) xn[k] = v / tot;
+      const out = {};
+      let s = 0;
+      for (const k of named) {
+        if (k === 'Others') continue;
+        out[k] = xn[k] === undefined ? 0 : xn[k];
+        s += out[k];
+      }
+      if (named.indexOf('Others') >= 0) out.Others = Math.max(1 - s, 0);
+      return out;
+    }
+
+    // mass fractions of named components; residual into 'Others'/'Other'
+    function basisMass(g, named) {
+      const gg = foldLanthanides(g);
+      const out = {};
+      let s = 0;
+      for (const k of named) {
+        if (k === 'Others' || k === 'Other') continue;
+        out[k] = gg[k] === undefined ? 0 : gg[k];
+        s += out[k];
+      }
+      const residual = Math.max(1 - s, 0);
+      if (named.indexOf('Others') >= 0) out.Others = residual;
+      if (named.indexOf('Other') >= 0) out.Other = residual;
+      return out;
+    }
+
+    function linTermsOf(modelKey) {   // keys without '*'
+      return Object.keys(MODELS[modelKey].terms)
+        .filter((k) => k.indexOf('*') < 0);
+    }
+    function crossKeys(modelKey) {
+      return Object.keys(MODELS[modelKey].terms).filter((k) => k.indexOf('*') >= 0);
     }
 
     // ---------------- VFT family ----------------
-    function vftB(model, gv) {
+    function vftB(modelKey, g) {
+      const terms = MODELS[modelKey].terms;
+      const names = Object.keys(terms).filter((k) => k.indexOf('B_') === 0)
+        .map((k) => k.slice(2));
+      const gv = basisMass(g, names);
       let B = 0;
-      for (const k of Object.keys(model.B)) B += model.B[k] * (gv[k] || 0);
+      for (const k of names) B += terms['B_' + k] * gv[k];
       return B;
     }
     function etaAt(g, T_C) {
-      const gv = basisVft(g);
-      const B = vftB(visc, gv);
-      return Math.pow(10, visc.A + B / (T_C + 273.15 - visc.T0));
+      const t = MODELS.viscosity.terms;
+      return Math.pow(10, t.A + vftB('viscosity', g) / (T_C + 273.15 - t.T0));
     }
     function ecAt(g, T_C) {
-      const gv = basisVft(g);
-      const B = vftB(ec, gv);
-      return Math.pow(10, ec.A + B / (T_C + 273.15 - ec.T0));
+      const t = MODELS.ec.terms;
+      return Math.pow(10, t.A + vftB('ec', g) / (T_C + 273.15 - t.T0));
+    }
+    function upredVft(modelName, g, T_C, confidence) {
+      const terms = MODELS[modelName].terms;
+      const c = cov[modelName];
+      const gv = basisMass(g, c.terms.filter((k) => k.indexOf('B_') === 0)
+        .map((k) => k.slice(2)));
+      const Tk = T_C + 273.15;
+      const T0 = terms.T0;
+      let B = 0;
+      for (const k of Object.keys(gv)) {
+        const bc = terms['B_' + k];
+        if (bc !== undefined) B += bc * gv[k];
+      }
+      const tx = [['A', 1]];
+      for (const t of c.terms) {
+        if (t.indexOf('B_') === 0) tx.push([t, (gv[t.slice(2)] || 0) / (Tk - T0)]);
+      }
+      tx.push(['T0', B / ((Tk - T0) * (Tk - T0))]);
+      return clFactor(modelName, confidence) * covSd(modelName, tx);
     }
 
-    // ---------------- Upred margins ----------------
-    // η/ε: coefficient-covariance form (Appendix C-2/C-3)
-    function upredVft(model, g, T_C) {
-      const gv = basisVft(g);
-      const TmT0 = T_C + 273.15 - model.T0;
-      const B = vftB(model, gv);
-      const x = { A: 1 };
-      for (const k of Object.keys(model.B)) x[k] = (gv[k] || 0) / TmT0;
-      x.T0 = B / (TmT0 * TmT0);
-      const sd = covSd(model === visc ? 'visc' : 'ec', x);
-      const p = Math.pow(10, model.A + B / TmT0);
-      return Z * sd * Math.LN10 * p;
-    }
-
-    function pctNL(gm) {
+    // ---------------- PCT (ln NCAve, g/L) ----------------
+    function lnNca(g) {
+      const terms = MODELS.pct.terms;
+      const pk = linTermsOf('pct');
+      const xn = basisMole(g, pk);
+      const a = xn.Al2O3, b = xn.B2O3;
       let v = 0;
-      for (const k of Object.keys(pctLin)) v += pctLin[k] * (gm[k] || 0);
-      for (const k of Object.keys(pctQuad)) {
-        const [a, b] = k.split('x');
-        v += pctQuad[k] * (gm[a] || 0) * (gm[b] || 0);
+      for (const k of pk) v += terms[k] * xn[k];
+      v += terms['Al2O3*Al2O3'] * a * a + terms['Al2O3*B2O3'] * a * b
+        + terms['B2O3*B2O3'] * b * b
+        + terms['Al2O3*Al2O3*Al2O3'] * Math.pow(a, 3)
+        + terms['Al2O3*Al2O3*Al2O3*Al2O3'] * Math.pow(a, 4);
+      return v;
+    }
+    function upredPct(g, confidence) {
+      const c = cov.pct;
+      const pk = linTermsOf('pct');
+      const xn = basisMole(g, pk);
+      const a = xn.Al2O3, b = xn.B2O3;
+      const xm = {
+        'Al2O3*Al2O3': a * a, 'Al2O3*B2O3': a * b, 'B2O3*B2O3': b * b,
+        '(Al2O3)^3': Math.pow(a, 3), '(Al2O3)^4': Math.pow(a, 4),
+      };
+      const tx = [];
+      for (const t of c.terms) {
+        tx.push([t, xn[t] === undefined ? (xm[t] === undefined ? 0 : xm[t]) : xn[t]]);
       }
-      return v; // ave ln[NL]
+      return sucniFactor('pct', confidence) * covSd('pct', tx);
     }
 
-    function upredPct(g, nlv) {
-      const gm = basisPct(g);
-      const x = {};
-      for (const k of pctModeled) x[k] = gm[k] || 0;
-      x.Others = gm.Others;
-      x['Al2O3xAl2O3'] = gm.Al2O3 * gm.Al2O3;
-      x['Al2O3xCaO'] = gm.Al2O3 * gm.CaO;
-      const sdModel = covSd('pct', x);
-      const sd = Math.sqrt(sdModel * sdModel + rmsePress * rmsePress);
-      const NL = Math.exp(nlv);
-      return Math.exp(nlv + Z * sd) - NL;
+    // ---------------- TCLP ----------------
+    function lnTclp(g) {
+      const terms = MODELS.tclp.terms;
+      const tk = linTermsOf('tclp');
+      const xn = basisMole(g, tk);
+      let v = 0;
+      for (const k of tk) v += terms[k] * xn[k];
+      v += terms['Li2O*SiO2'] * xn.Li2O * xn.SiO2
+        + terms['MgO*Na2O'] * xn.MgO * xn.Na2O;
+      return v;
     }
-
-    function upredSo3(g) {
-      const gso3 = g.SO3 || 0;
-      const gs = basisSo3(g);
-      const denom = 1 - gso3;
-      const x = {};
-      for (const k of Object.keys(so3Lin)) {
-        x[k] = denom > 0 ? (gs[k] || 0) / denom : 0;
+    function upredTclp(g, confidence) {
+      const c = cov.tclp;
+      const tk = linTermsOf('tclp');
+      const xn = basisMole(g, tk);
+      const xm = { 'Li2O*SiO2': xn.Li2O * xn.SiO2, 'MgO*Na2O': xn.MgO * xn.Na2O };
+      const tx = [];
+      for (const t of c.terms) {
+        tx.push([t, xn[t] === undefined ? (xm[t] === undefined ? 0 : xm[t]) : xn[t]]);
       }
-      x['B2O3xCaO'] = x.B2O3 * x.CaO;
-      x['Al2O3xNa2O'] = x.Al2O3 * x.Na2O;
-      x['CaOxSiO2'] = x.CaO * x.SiO2;
-      return Z * covSd('so3', x);
+      return sucniFactor('tclp', confidence) * covSd('tclp', tx);
+    }
+    function tclpElements(g) {
+      const fe = {
+        Cd: (g.CdO || 0) * 112.414 / 128.413,
+        Cr: (g.Cr2O3 || 0) * 103.992 / 151.989,
+        V: (g.V2O5 || 0) * 101.88 / 181.88,
+      };
+      const rB = Math.exp(lnTclp(g));
+      const lim = { Cd: 0.48, Cr: 4.95, V: 16.9 };
+      const out = {};
+      for (const el in lim) out[el] = Math.min(fe[el] * rB, lim[el]);
+      return out;
     }
 
-    function upredK3(g) {
-      const gk = basisK3(g);
-      const denom = 1 - (g.SO3 || 0) - (g.Cl || 0);
-      const x = { 'S0/1': 0 };
-      for (const k of Object.keys(k3Lin)) x[k] = denom > 0 ? (gk[k] || 0) / denom : 0;
-      x['Fe2O3xFe2O3'] = x.Fe2O3 * x.Fe2O3;
-      x['Na2OxCr2O3'] = x.Na2O * x.Cr2O3;
-      x['TiO2xNa2O'] = x.TiO2 * x.Na2O;
-      x['SiO2xMgO'] = x.SiO2 * x.MgO;
-      return Z * covSd('k3', x);
+    // ---------------- kneck (K-3, bubbled reference) ----------------------
+    function kneckQ(g) {
+      const terms = MODELS.k3.terms;
+      const mk = Object.keys(terms).filter(
+        (k) => k.indexOf('*') < 0 && k !== 'kS1200');
+      const xn = basisMole(g, mk.concat(['Cl']));
+      const xCl = xn.Cl || 0;
+      const q = {};
+      for (const k of mk) q[k] = (xn[k] === undefined ? 0 : xn[k]) / (1 - xCl);
+      return q;
+    }
+    function lnKneck(g) {
+      const terms = MODELS.k3.terms;
+      const q = kneckQ(g);
+      let v = 0;
+      for (const k of Object.keys(q)) v += terms[k] * q[k];
+      for (const k of crossKeys('k3')) {
+        const p = k.split('*');
+        v += terms[k] * (q[p[0]] || 0) * (q[p[1]] || 0);
+      }
+      return v;
+    }
+    function upredKneck(g, confidence) {
+      const c = cov.k3;
+      const q = kneckQ(g);
+      const tx = [];
+      for (const t of c.terms) {
+        if (t === 'Stat, 1200') tx.push([t, 0]);
+        else if (t.indexOf('*') >= 0) {
+          const p = t.split('*');
+          tx.push([t, (q[p[0]] || 0) * (q[p[1]] || 0)]);
+        } else tx.push([t, q[t] === undefined ? 0 : q[t]]);
+      }
+      return clFactor('k3', confidence) * covSd('k3', tx);
     }
 
-    // ---------------- full evaluation ----------------
-    // g: {oxide: mass fraction (sums to 1)}. Returns property values in
-    // the same units the paper reports them.
-    function evaluate(gIn) {
+    // ---------------- sulfate ----------------
+    function so3Basis(g, gso3Renorm) {
+      const sk = linTermsOf('so3');
+      const gs = basisMass(g, sk);
+      const denom = 1 - (gso3Renorm === undefined ? (g.SO3 || 0) : gso3Renorm);
+      const x = {};
+      for (const k of sk) x[k] = denom > 0 ? gs[k] / denom : 0;
+      return x;
+    }
+    function wso3_3ts(g, gso3Renorm) {
+      const terms = MODELS.so3.terms;
+      const x = so3Basis(g, gso3Renorm);
+      let v = 0;
+      for (const k of linTermsOf('so3')) v += terms[k] * x[k];
+      for (const k of crossKeys('so3')) {
+        const p = k.split('*');
+        v += terms[k] * (x[p[0]] || 0) * (x[p[1]] || 0);
+      }
+      return v;
+    }
+    function upredWso3(g, confidence, gso3Renorm) {
+      const c = cov.so3;
+      const x = so3Basis(g, gso3Renorm);
+      const tx = [];
+      for (const t of c.terms) {
+        if (t.indexOf('*') >= 0) {
+          const p = t.split('*');
+          tx.push([t, (x[p[0]] || 0) * (x[p[1]] || 0)]);
+        } else tx.push([t, x[t] === undefined ? 0 : x[t]]);
+      }
+      return clFactor('so3', confidence) * covSd('so3', tx);
+    }
+
+    // ---------------- PQM surfaces (tl_p / tl_zr / c950) ------------------
+    function pqmBasis(modelKey, g) {
+      const nk = linTermsOf(modelKey).filter((k) => k !== 'kS1200');
+      return basisMass(g, nk);
+    }
+    function pqmRaw(modelKey, g) {
+      const terms = MODELS[modelKey].terms;
+      const gm = pqmBasis(modelKey, g);
+      let v = 0;
+      for (const k of linTermsOf(modelKey)) {
+        if (k !== 'kS1200') v += terms[k] * gm[k];
+      }
+      for (const k of crossKeys(modelKey)) {
+        const p = k.split('*');
+        v += terms[k] * (gm[p[0]] || 0) * (gm[p[1]] || 0);
+      }
+      return v;
+    }
+    function upredPqm(modelKey, g, confidence) {
+      const c = cov[modelKey];
+      const gm = pqmBasis(modelKey, g);
+      const tx = [];
+      for (const t of c.terms) {
+        if (t.indexOf('*') >= 0) {
+          const p = t.split('*');
+          tx.push([t, (gm[p[0]] || 0) * (gm[p[1]] || 0)]);
+        } else tx.push([t, gm[t] === undefined ? 0 : gm[t]]);
+      }
+      return clFactor(modelKey, confidence) * covSd(modelKey, tx);
+    }
+
+    // ---------------- nepheline pseudo-ternary distance -------------------
+    function nephP(g) {
+      const c = MODELS.neph.terms;
+      const a = c['Poly a (Const)'], b = c['Poly b (X)'], cc = c['Poly c (X2)'];
+      const xn = basisMole(g, ['Na2O', 'CaO', 'MgO', 'Li2O', 'K2O', 'Al2O3',
+        'Fe2O3', 'SiO2', 'P2O5', 'B2O3']);
+      const A = (xn.Na2O || 0) + 0.3 * (xn.CaO || 0) + 0.4 * (xn.Li2O || 0);
+      const B = xn.Al2O3 || 0;
+      const C = (xn.SiO2 || 0) + 1.5 * (xn.P2O5 || 0) + 2.0 * (xn.B2O3 || 0);
+      const S = A + B + C;
+      return Math.sqrt(3) * C / (2 * S) - a - b * (2 * B + C) / (2 * S)
+        - cc * Math.pow(2 * B + C, 2) / (4 * S * S);
+    }
+
+    function nNaLi(g) {
+      const gNa = g.Na2O || 0, gLi = g.Li2O || 0;
+      const num = gNa + 2.07 * gLi;
+      const den = num + (g.B2O3 || 0) + (g.SiO2 || 0);
+      return den > 0 ? num / den : 0;
+    }
+    function nAlk(g) { return (g.Na2O || 0) + 0.66 * (g.K2O || 0) + 2.07 * (g.Li2O || 0); }
+    function nSiAl(g) { return (g.SiO2 || 0) + 1.697 * (g.Al2O3 || 0); }
+
+    // ---------------- full evaluation (Table 3.7 conventions) -------------
+    // confidence: 0.90 (recommended CL, default) or 0.99 (Table 3.7 battery)
+    function evaluate(gIn, confidence) {
+      const CLc = confidence === undefined ? CL : confidence;
       let g = gIn;
       const tot = Object.values(gIn).reduce((s, v) => s + v, 0);
       if (Math.abs(tot - 1) > 1e-3) {
@@ -224,96 +515,71 @@
         for (const [k, v] of Object.entries(gIn)) g[k] = v / tot;
       }
 
-      // PCT
-      const gm = basisPct(g);
-      const nlv = pctNL(gm);
-      const NL = Math.exp(nlv);
+      const ave_ln_nl = lnNca(g);
+      const nca = Math.exp(ave_ln_nl);
 
-      // VFT η & EC
+      // sulfate on the BR composition with the BR SO3 renorm denominator
+      const gbr = toBr(g);
+      const gso3Br = gbr.SO3 || 0;
+      const w3ts = wso3_3ts(g, gso3Br);
+
       const eta1150 = etaAt(g, 1150), eta1100 = etaAt(g, 1100);
       const ec1100 = ecAt(g, 1100), ec1200 = ecAt(g, 1200);
+      const lnk = lnKneck(g);
+      const npp = nephP(g);
+      const lnTclpV = lnTclp(g);
+      const tlP = (g.P2O5 || 0) >= TL_P_GATE ? pqmRaw('tl_p', g) : 0;
+      const tlZr = (g.ZrO2 || 0) >= TL_ZR_GATE ? pqmRaw('tl_zr', g) : 0;
+      const c950v = pqmRaw('c950', g);
 
-      // Sulfate 3TS (SO3-free PQMM basis), MT = 3TS − 0.33
-      const gso3 = g.SO3 || 0;
-      const gsBasis = basisSo3(g);
-      const sdenom = 1 - gso3;
-      let so3 = 0;
-      for (const k of Object.keys(so3Lin)) {
-        so3 += so3Lin[k] * (sdenom > 0 ? (gsBasis[k] || 0) / sdenom : 0);
-      }
-      for (const k of Object.keys(so3Cross)) {
-        const [a, b] = k.split('x');
-        const xa = sdenom > 0 ? (gsBasis[a] || 0) / sdenom : 0;
-        const xb = sdenom > 0 ? (gsBasis[b] || 0) / sdenom : 0;
-        so3 += so3Cross[k] * xa * xb;
-      }
-
-      // K-3 ln[k1208]
-      const gk = basisK3(g);
-      const kdenom = 1 - gso3 - (g.Cl || 0);
-      let lnk = 0;
-      for (const k of Object.keys(k3Lin)) lnk += k3Lin[k] * (kdenom > 0 ? (gk[k] || 0) / kdenom : 0);
-      for (const k of Object.keys(k3Sq)) {
-        const [a, b] = k.split('x');
-        const xa = kdenom > 0 ? (gk[a] || 0) / kdenom : 0;
-        const xb = kdenom > 0 ? (gk[b] || 0) / kdenom : 0;
-        lnk += k3Sq[k] * xa * xb;
-      }
-      for (const k of Object.keys(k3Cross)) {
-        const [a, b] = k.split('x');
-        const xa = kdenom > 0 ? (gk[a] || 0) / kdenom : 0;
-        const xb = kdenom > 0 ? (gk[b] || 0) / kdenom : 0;
-        lnk += k3Cross[k] * xa * xb;
-      }
-      const k1208 = Math.exp(lnk);
-
-      // Phosphate logistic (6 terms + full-lump Others, no intercept)
-      const pTerms = ['CaO', 'Li2O', 'Na2O', 'P2O5', 'SiO2', 'RE2O3'];
-      const gp = {};
-      for (const k of pTerms) gp[k] = g[k] || 0;
-      gp.Others = 1;
-      for (const k of pTerms) gp.Others -= gp[k];
-      let logit = 0;
-      for (const k of Object.keys(pLin)) logit += pLin[k] * (gp[k] || 0);
-      for (const k of Object.keys(pCross)) {
-        const [a, b] = k.split('x');
-        logit += pCross[k] * (gp[a] || 0) * (gp[b] || 0);
-      }
-      const p_phos = 1 / (1 + Math.exp(-logit));
-
-      // Simple ratios
-      const gNa = g.Na2O || 0, gLi = g.Li2O || 0, gB = g.B2O3 || 0, gSi = g.SiO2 || 0;
-      const num = gNa + 2.07 * gLi;
-      const NNaLi = (num + gB + gSi) > 0 ? num / (num + gB + gSi) : 0;
-      const NALK = gNa + 0.66 * (g.K2O || 0) + 2.07 * gLi;
-      const NSiAl = gSi + 1.697 * (g.Al2O3 || 0);
-
-      // Upred margins
+      const u_pct = upredPct(g, CLc);
+      const u_tclp = upredTclp(g, CLc);
+      const u_v15 = upredVft('viscosity', g, 1150, CLc);
+      const u_v11 = upredVft('viscosity', g, 1100, CLc);
+      const u_v12 = upredVft('viscosity', g, 1200, CLc);
+      const u_e11 = upredVft('ec', g, 1100, CLc);
+      const u_e12 = upredVft('ec', g, 1200, CLc);
+      const u_k3 = upredKneck(g, CLc);
+      const u_s3 = upredWso3(gbr, CLc, gso3Br);   // BR basis (Table 3.7 calibrated)
+      const u_tlp = upredPqm('tl_p', g, CLc);
+      const u_tlz = upredPqm('tl_zr', g, CLc);
+      const u_c95 = upredPqm('c950', g, CLc);
       const upred = {
-        pct: upredPct(g, nlv),
-        eta1150: upredVft(visc, g, 1150),
-        eta1100: upredVft(visc, g, 1100),
-        ec1100: upredVft(ec, g, 1100),
-        ec1200: upredVft(ec, g, 1200),
-        k1208: upredK3(g),
-        wso3: upredSo3(g),
+        pct: u_pct, tclp: u_tclp,
+        eta1150_ln: u_v15, eta1100_ln: u_v11, eta1200_ln: u_v12,
+        ec1100_ln: u_e11, ec1200_ln: u_e12,
+        k1208_ln: u_k3, wso3: u_s3, tl_p: u_tlp, tl_zr: u_tlz, c950: u_c95,
+        // legacy alias keys (property-unit Upred, as the app/parity tests use)
+        eta1150: u_v15 * Math.LN10 * eta1150,
+        eta1100: u_v11 * Math.LN10 * eta1100,
+        ec1100: u_e11 * Math.LN10 * ec1100,
+        ec1200: u_e12 * Math.LN10 * ec1200,
+        k1208: u_k3,
+        phos: 0,
       };
 
       return {
-        NL, ave_ln_nl: nlv,
+        ave_ln_nl, ln_nca: ave_ln_nl, nca_g_l: nca, NCAve: nca,
         eta1150, eta1100, ec1100, ec1200,
-        wso3_3ts: so3, wso3_mt: so3 - so3Offset,
-        k1208, ln_k1208: lnk,
-        p_phos: p_phos, NNaLi, NALK, NSiAl,
-        upred,
+        wso3_3ts: w3ts, wso3_mt: w3ts - SO3_OFFSET,
+        k1208: Math.exp(lnk), ln_k1208: lnk, ln_kneck: lnk,
+        p_phos: npp,            // legacy alias p_phos = NP P
+        np_p: npp,              // nepheline pseudo-ternary distance
+        NNaLi: nNaLi(g), NALK: nAlk(g), NSiAl: nSiAl(g),
+        ln_tclp_rB: lnTclpV, tclp_rB: Math.exp(lnTclpV),
+        tclp_elements: tclpElements(g),
+        tl_p: tlP, tl_zr: tlZr, c950: c950v,
+        gF_br: gbr.F || 0, gSO3_br: gso3Br,
+        confidence: CLc, upred,
       };
     }
 
     return {
       evaluate,
-      etaAt, ecAt,
-      basisPct, basisVft, basisSo3, basisK3,
-      upredVft, upredPct, upredSo3, upredK3,
+      etaAt, ecAt, lnNca, upredPct, lnKneck, lnTclp, nephP, wso3_3ts,
+      upredVft, upredWso3, upredKneck, upredTclp, upredPqm,
+      toBr, basisMole, basisMass, clFactor, sucniFactor, t_ppf, f_ppf,
+      betai,
     };
   }
 

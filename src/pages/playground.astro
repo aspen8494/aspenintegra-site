@@ -25,12 +25,13 @@ const live = [
     href: '/glass-explorer/',
     badge: 'Live',
     detail:
-      'Drag glass or waste-feed composition sliders and watch melt viscosity (VFT model), electrical conductivity, and PCT release respond in real time. Every property is computed two ways: by a 3-head neural network (GlassNet) running client-side, and by the published property formulations that serve as the acceptance basis. No server, no build step, nothing leaves your browser.',
+      'Drag glass or waste-feed composition sliders and watch melt viscosity (VFT model), electrical conductivity, and PCT release respond in real time. Every property is computed two ways: by a 3-head neural network (GlassNet, retrained on the EWG 3.0 basis) running client-side, and by the published property formulations (PNNL-38953) that serve as the acceptance basis — now with sulfate retention, kneck corrosion, nepheline distance, and TCLP added to the overlay. No server, no build step, nothing leaves your browser.',
     features: [
       'Two input modes: final glass composition or waste feed via the WL·feed mixing identity',
-      'Live neural-network inference from shipped model weights (1.6 MB, zero dependencies)',
-      'Published property models overlaid as the acceptance check, with pass/fail flags',
+      'Live neural-network inference from shipped retrained weights (1.7 MB, zero dependencies)',
+      'Published property models overlaid as the acceptance check, with pass/fail flags and covariance uncertainty margins',
       'Inside-the-network views: signal flow, MC-dropout consensus, driver gradients, data-space map',
+      'Engine parity-tested against the production stack and the six published example glasses (517 checks)',
     ],
     repo: 'https://github.com/aspen8494/glass-property-explorer',
     related: [
