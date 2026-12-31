@@ -188,13 +188,6 @@ function renderResult(r, tSec) {
     statusEl('wl').innerHTML = '';
   }
 
-  statusEl('wl').innerHTML =
-    `For this run: <b>${fmt(r.waste_loading * 100, 2)} %</b> of the glass (by waste-oxide mass) ` +
-    `comes from the waste; on an as-fired-feed basis, waste oxides are ` +
-    `<b>${fmt(r.wl_physical * 100, 2)} %</b> of everything entering the feed system, because the ` +
-    `${fmt(r.glass_input_total, 2)} kg of raw input per kg of glass includes GFC raw masses that ` +
-    `shed water and CO₂ during calcining (calcining + volatile fraction).`;
-
   const gfcEntries = Object.entries(r.gfc_raw).filter(([k, v]) => v > 1e-9)
     .map(([k, v]) => [k, v, b.gfc_kg ? (b.gfc_kg[k] || 0) : null]);
   fillTable('gfc', gfcEntries,
@@ -220,8 +213,8 @@ function fillTable(id, entries, heads, mapper) {
   if (!tbody) { tbody = document.createElement('tbody'); tbl.appendChild(tbody); }
   thead.innerHTML = '<tr>' + heads.map(h => `<th>${h}</th>`).join('') + '</tr>';
   tbody.innerHTML =
-    entries.map(([k, v]) =>
-      '<tr>' + mapper([k, v]).map((c, i) => `<td class="${i > 0 ? 'num' : ''}">${c}</td>`).join('') + '</tr>'
+    entries.map(row =>
+      '<tr>' + mapper(row).map((c, i) => `<td class="${i > 0 ? 'num' : ''}">${c}</td>`).join('') + '</tr>'
     ).join('');
 }
 
