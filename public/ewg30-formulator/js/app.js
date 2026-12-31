@@ -1,11 +1,11 @@
 // EWG3.0 Formulator — Pyodide-hosted client-side runtime.
-// Engine: byte-identical vendored copy of ewg30lite/ewg (repo EWG30_Lite, engine commit f5fff58).
+// Engine: byte-identical vendored copy of ewg30lite/ewg (repo EWG30_Lite, engine commit a4e8c71 — simplex re-base + retention basis fix).
 // All assets vendored locally; same-origin fetches only, no third-party CDN.
 const APP_VERSION = "1.0";
 const INDEX_URL = "pyodide/";
 const ENGINE_PREFIX = "engine/ewg/";
 const ENGINE_ROOT = "engine/"; // ewg30-fetch-fixed
-const ENGINE_VER = "?v=3"; // cache-bust against host CGI mishandling during rollout
+const ENGINE_VER = "?v=4"; // cache-bust against host CGI mishandling during rollout
 const ENGINE_FILES = ["__init__.py", "gfc.py", "optimize.py", "properties.py", "tensor_backend.py"];
 
 const statusEl = id => document.getElementById(id);
@@ -53,7 +53,7 @@ EXAMPLE_WASTES = _gfc.EXAMPLE_WASTES
     basis.textContent =
       `Engine loaded — vendored byte-identical EWG3.0 stack · solves in your browser, data never leaves this page · v${APP_VERSION}`;
     statusEl('foot').textContent =
-      `Engine: EWG30_Lite ewg30lite/ewg (byte-identical vendored copy, engine commit f5fff58) · WASM runtime: Pyodide 0.27.3 · all computation client-side`;
+      `Engine: EWG30_Lite ewg30lite/ewg (byte-identical vendored copy, engine commit a4e8c71: simplex re-base + retention basis fix) · WASM runtime: Pyodide 0.27.3 · all computation client-side`;
     // populate the preset dropdown (was missing options → box looked empty)
     const sel = statusEl('preset');
     sel.innerHTML = Object.keys(window.PRESETS)
@@ -96,6 +96,7 @@ _out = {
             'c950': _t(_ev.c950), 'NNaLi': _t(_ev.NNaLi), 'NALK': _t(_ev.NALK),
             'NSiAl': _t(_ev.NSiAl), 'NSiBi': _t(_ev.NSiBi)},
   'constraints': _cons, 'all_pass': bool(_ev.all_pass),
+  'degenerate_basis': bool(_res.get('degenerate_basis', False)),
 }
 json.dumps(_out)
 `;
@@ -131,7 +132,7 @@ function readWaste() {
 function renderResult(r, tSec) {
   statusEl('panel-out').hidden = false;
   statusEl('panel-busy').hidden = true;
-  statusEl('meta').textContent = `solved in ${tSec.toFixed(2)} s`;
+  statusEl('meta').textContent = `solved in ${tSec.toFixed(2)} s` + (r.degenerate_basis ? ' · basis re-scaled (non-simplex solver point; glass unchanged)' : '');
   statusEl('verdict').className = r.all_pass ? 'pass' : 'fail';
   statusEl('verdict').textContent = r.all_pass ? 'ALL LIMITS PASS' : 'CONSTRAINT FAILURES';
   const kpiCard = (label, val, cls = '') =>

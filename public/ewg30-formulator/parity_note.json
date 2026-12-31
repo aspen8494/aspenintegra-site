@@ -1,12 +1,9 @@
 {
- "engine_commit": "f5fff58",
+ "engine_commit": "a4e8c71",
+ "rebase_update": "optimize.py now carries input validation, a simplex equality on every close-out path, and a defensive re-base with a degenerate_basis flag; properties.py BR basis is un-renormalized per-key AR/retention (report Table 3.7 Upred basis), zero-retention species excluded",
  "pyodide": "0.27.3",
  "numpy_local_cli": "2.5.2",
  "numpy_browser": "2.0.2-pyodide",
- "waste_loading_deltas": {
-  "High Al2O3": 0.0001,
-  "rest": "<1e-12"
- },
- "constraint_verdict_match": "50/50 on all six example wastes",
- "note": "solver recipe differ in flat optimum basin (BLAS float noise); acceptance verdicts identical"
+ "waste_loading_deltas": "all six example wastes: <1e-11 (flat-optimum recipe noise removed by the simplex fix)",
+ "constraint_verdict_match": "50/50 on all six example wastes"
 }
