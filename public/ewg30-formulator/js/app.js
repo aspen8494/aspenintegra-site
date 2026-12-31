@@ -71,7 +71,7 @@ function buildRunner(wasteJson, conf, massKg) {
 import json, numpy as np
 _res = FORMULATE(json.loads('${wasteJson}'), confidence=${conf})
 _ev = _res['evaluation']
-_massJson = ${massJson}
+_massKgInput = ${massKg}
 def _t(o):
     if isinstance(o, np.ndarray): return o.tolist()
     try: return float(o)
@@ -117,7 +117,7 @@ if _tot > 1e-9:
             _wl = float(_xv[0] * _mass[0].sum() / _gt)
             _batch['wl_attr'] = _wl
             _batch['pct'] = {n: 100.0 * float(_xv[j2] * _mass[j2].sum()) / _gt for j2, n in enumerate(_names)}
-            _mass_kg = ${massJson}
+            _mass_kg = ${massKg}
             if _mass_kg and 0.0 < _wl < 1.0:
                 _glass_kg = _mass_kg / _wl
                 _batch['glass_kg'] = _glass_kg
