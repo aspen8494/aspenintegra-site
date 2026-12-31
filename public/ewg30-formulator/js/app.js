@@ -1,7 +1,7 @@
 // EWG3.0 Formulator — Pyodide-hosted client-side runtime.
 // Engine: byte-identical vendored copy of ewg30lite/ewg (repo EWG30_Lite, engine commit a4e8c71 — simplex re-base + retention basis fix).
 // All assets vendored locally; same-origin fetches only, no third-party CDN.
-const APP_VERSION = "1.0";
+const APP_VERSION = "1.1.0"; // batch sizing: kg outputs scale to the waste-mass input
 const INDEX_URL = "pyodide/";
 const ENGINE_PREFIX = "engine/ewg/";
 const ENGINE_ROOT = "engine/"; // ewg30-fetch-fixed
@@ -47,8 +47,8 @@ EXAMPLE_WASTES = _gfc.EXAMPLE_WASTES
         window.PRESETS = JSON.parse(py.runPython("json.dumps(EXAMPLE_WASTES)"));
     window.FULL_OXIDES = JSON.parse(py.runPython("json.dumps(FULL_OXIDES)"));
 
-    window.EWG_RUN = (waste, conf) =>
-      JSON.parse(py.runPython(buildRunner(JSON.stringify(waste), conf)));
+    window.EWG_RUN = (waste, conf, mass) =>
+      JSON.parse(py.runPython(buildRunner(JSON.stringify(waste), conf, mass)));
 
     basis.textContent =
       `Engine loaded — vendored byte-identical EWG3.0 stack · solves in your browser, data never leaves this page · v${APP_VERSION}`;
@@ -66,11 +66,12 @@ EXAMPLE_WASTES = _gfc.EXAMPLE_WASTES
   }
 }
 
-function buildRunner(wasteJson, conf) {
+function buildRunner(wasteJson, conf, massKg) {
   return `
 import json, numpy as np
 _res = FORMULATE(json.loads('${wasteJson}'), confidence=${conf})
 _ev = _res['evaluation']
+_massJson = ${massJson}
 def _t(o):
     if isinstance(o, np.ndarray): return o.tolist()
     try: return float(o)
@@ -98,6 +99,39 @@ _out = {
   'constraints': _cons, 'all_pass': bool(_ev.all_pass),
   'degenerate_basis': bool(_res.get('degenerate_basis', False)),
 }
+# ---- batch sizing: identical to EWG30_Lite io_excel.recipe_basis + batch_size ----
+from ewg.gfc import GFCS as _GFCS, GFC_NAMES as _GFC_NAMES
+_names = ['Waste'] + list(_GFC_NAMES)
+_xn = {k: float(v) for k, v in _res.get('x', {}).items()}
+_tot = sum(_xn.get(n, 0.0) for n in _names)
+_batch = {'glass_kg': None, 'gfc_kg': None, 'feed_kg': None, 'wl_attr': None, 'pct': {}}
+if _tot > 1e-9:
+    _xn = {k: v / _tot for k, v in _xn.items()}
+    _w = json.loads('${wasteJson}')
+    try:
+        from ewg.optimize import _rows as _rows_f
+        _mass = np.asarray(_rows_f({k: float(v) for k, v in _w.items()}))
+        _xv = np.asarray([_xn.get(n, 0.0) for n in _names])
+        _gt = float((_xv @ _mass).sum())
+        if _gt > 1e-12 and _gt == _gt:
+            _wl = float(_xv[0] * _mass[0].sum() / _gt)
+            _batch['wl_attr'] = _wl
+            _batch['pct'] = {n: 100.0 * float(_xv[j2] * _mass[j2].sum()) / _gt for j2, n in enumerate(_names)}
+            _mass_kg = ${massJson}
+            if _mass_kg and 0.0 < _wl < 1.0:
+                _glass_kg = _mass_kg / _wl
+                _batch['glass_kg'] = _glass_kg
+                _gfc_kg = {}
+                for _nm in _GFC_NAMES:
+                    _y = sum(_GFCS[_nm].values())
+                    _xk = _xn.get(_nm, 0.0)
+                    if _xk > 1e-12 and _y > 1e-12:
+                        _gfc_kg[_nm] = (_xk / _y / _gt) * _glass_kg
+                _batch['gfc_kg'] = _gfc_kg
+                _batch['feed_kg'] = _mass_kg + sum(_gfc_kg.values())
+    except Exception as _e:
+        _batch['sizing_error'] = str(_e)[:120]
+_out['batch'] = _batch
 json.dumps(_out)
 `;
 }
@@ -137,11 +171,22 @@ function renderResult(r, tSec) {
   statusEl('verdict').textContent = r.all_pass ? 'ALL LIMITS PASS' : 'CONSTRAINT FAILURES';
   const kpiCard = (label, val, cls = '') =>
     `<div class="card"><div class="muted">${label}</div><div class="v ${cls}">${val}</div></div>`;
+  const b = r.batch || {};
   statusEl('kpi').innerHTML =
-    kpiCard('Waste loading (optimizer basis)', fmt(r.waste_loading * 100, 2) + ' %') +
-    kpiCard('Physical loading (as-fired feed)', fmt(r.wl_physical * 100, 2) + ' %') +
-    kpiCard('Glass produced', fmt(r.glass_input_total, 3) + ' kg') +
+    kpiCard('Waste loading', fmt((b.wl_attr != null ? b.wl_attr : r.waste_loading) * 100, 2) + ' %') +
+    kpiCard('Glass from waste input', b.glass_kg != null ? fmt(b.glass_kg, 1) + ' kg' : '—') +
+    kpiCard('GFC as-fired', b.gfc_kg ? fmt(Object.values(b.gfc_kg).reduce((a, c) => a + c, 0), 1) + ' kg' : '—') +
     kpiCard('Verifier', r.all_pass ? 'PASS' : 'FAIL', r.all_pass ? 'pass' : 'fail');
+  if (b.glass_kg != null) {
+    statusEl('wl').innerHTML =
+      `Batch basis: <b>${fmt(statusEl('mass').value, 1)} kg` +
+      ` of waste</b> → <b>${fmt(b.glass_kg, 1)} kg of glass</b> at ` +
+      `${fmt((b.wl_attr != null ? b.wl_attr : r.waste_loading) * 100, 2)} % loading; ` +
+      `${fmt((b.gfc_kg ? Object.values(b.gfc_kg).reduce((a, c) => a + c, 0) : 0), 1)} kg of glass-forming chemicals as-fired ` +
+      `(${fmt(b.feed_kg, 1)} kg total melt feed). Glass composition and property tables below are per kg of glass — independent of batch size.`;
+  } else {
+    statusEl('wl').innerHTML = '';
+  }
 
   statusEl('wl').innerHTML =
     `For this run: <b>${fmt(r.waste_loading * 100, 2)} %</b> of the glass (by waste-oxide mass) ` +
@@ -150,9 +195,11 @@ function renderResult(r, tSec) {
     `${fmt(r.glass_input_total, 2)} kg of raw input per kg of glass includes GFC raw masses that ` +
     `shed water and CO₂ during calcining (calcining + volatile fraction).`;
 
-  fillTable('gfc', Object.entries(r.gfc_raw).filter(([k, v]) => v > 1e-9),
-    ['Glass-forming chemical', 'Raw mass (per glass kg)'],
-    ([k, v]) => [k, fmt(v, 6)]);
+  const gfcEntries = Object.entries(r.gfc_raw).filter(([k, v]) => v > 1e-9)
+    .map(([k, v]) => [k, v, b.gfc_kg ? (b.gfc_kg[k] || 0) : null]);
+  fillTable('gfc', gfcEntries,
+    ['Glass-forming chemical', 'As-fired fraction (per glass kg)', 'As-fired kg (batch)'],
+    ([k, v, kgv]) => [k, fmt(v, 4), kgv != null ? fmt(kgv, 1) : '—']);
   fillTable('glass', Object.entries(r.glass).filter(([k, v]) => Number(v) > 1e-7),
     ['Oxide', 'Mass fraction'],
     ([k, v]) => [k, fmt(v, 6)]);
@@ -194,7 +241,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => {
       const t0 = performance.now();
       try {
-        const r = window.EWG_RUN(readWaste(), parseFloat(statusEl('conf').value) || 0.90);
+        const r = window.EWG_RUN(readWaste(), parseFloat(statusEl('conf').value) || 0.90, Math.max(parseFloat(statusEl('mass').value) || 0, 0));
         btn.disabled = false;
         renderResult(r, (performance.now() - t0) / 1000);
       } catch (e) {
