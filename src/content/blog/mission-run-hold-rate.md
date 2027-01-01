@@ -5,7 +5,7 @@ pubDate: 2026-12-31
 tags: ['nuclear engineering', 'modeling', 'waste treatment', 'progress']
 ---
 
-This is a progress update on our HLW mission modeling work. The facility model has crossed a milestone we have been working toward since the campaign builder first shipped: a complete mission run under a fixed glass production rate, where the melter holds exactly 5.0 t/d of glass output for the entire mission while everything else, feed draw rates and runtime and effluent flows, moves. The full write-up is [white paper AI-WP-0038](/papers/); this post summarizes what the run showed and what we learned building it.
+This is a progress update on our HLW mission modeling work. The facility model has crossed a milestone we have been working toward since the campaign builder first shipped: a complete mission run under a fixed glass production rate, where the melter holds exactly 5.0 t/d of glass output for the entire mission while everything else, feed draw rates and runtime and effluent flows, moves. This post summarizes what the run showed and what we learned building it.
 
 ## What the run was
 
@@ -29,6 +29,6 @@ That closed-form resolution is the methodological result. Previously the mission
 
 ## Where this fits
 
-This run sits on the model chain we have published along the way: the open tank inventories on the [data page](/data/), the formulation engine described in [its own white paper](/papers/), and the campaign machinery from the [facility model write-up](/research/hlw-facility-mission-model/). The full paper, tables and all, is embedded on the [papers page](/papers/).
+This run sits on the model chain we have published along the way: the open tank inventories on the [data page](/data/), the formulation engine described in [its own white paper](/papers/), and the campaign machinery from the [facility model write-up](/research/hlw-facility-mission-model/).
 
 Next on the model-development line: scenario sweeps across the App-D space on the same hold-rate basis, so the five-ton setpoint can be traded against mission duration for every scenario rather than one.
